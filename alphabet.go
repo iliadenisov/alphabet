@@ -1,3 +1,4 @@
+// Package alphabet maps alphabet characters to byte indexes and back.
 package alphabet
 
 import (
@@ -8,28 +9,32 @@ import (
 	"unicode"
 )
 
+// Indexer maps single-character alphabet tokens to byte indexes.
 type Indexer interface {
-	// Lang returns name of the language
+	// Lang returns the indexer's language.
 	Lang() Lang
-	// Size returns alphabet size
+	// Size returns the number of tokens in the alphabet.
 	Size() int
-	// Character returns alphabet's character by its index, or error when index if out of alphabet size
+	// Character returns the alphabet token for idx.
 	Character(idx byte) (string, error)
-	// Index returns character's index, or error when character is not present in alphabet
+	// Index returns the index for letter.
 	Index(letter string) (byte, error)
 
-	// Encode returns indexes from string s, or error when any character cannot be indexed
+	// Encode returns the indexes for each rune in s.
 	Encode(s string) ([]byte, error)
-	// Decode returns string from indexes i, or error when indexes cannot be found in alphabet
+	// Decode returns the string represented by indexes i.
 	Decode(i []byte) (string, error)
 }
 
+// Lang identifies an alphabet language.
 type Lang string
 
+// Code returns l as a string language code.
 func (l Lang) Code() string {
 	return string(l)
 }
 
+// NewLang returns a known Lang for code.
 func NewLang(code string) (Lang, error) {
 	switch code {
 	case Langs.LangEn.Code():
@@ -42,11 +47,15 @@ func NewLang(code string) (Lang, error) {
 }
 
 type languages struct {
-	LangEn      Lang
-	LangRu      Lang
+	// LangEn identifies the embedded English alphabet.
+	LangEn Lang
+	// LangRu identifies the embedded Russian alphabet.
+	LangRu Lang
+	// LangUnknown identifies an unsupported language code.
 	LangUnknown Lang
 }
 
+// ByCode returns a known language for code or LangUnknown.
 func (l languages) ByCode(code string) Lang {
 	switch {
 	case code == Langs.LangEn.Code():
@@ -57,6 +66,7 @@ func (l languages) ByCode(code string) Lang {
 	return Langs.LangUnknown
 }
 
+// Langs contains the languages supported by the embedded alphabets.
 var Langs *languages
 var embeddedCache map[Lang]Indexer
 
@@ -66,21 +76,25 @@ func init() {
 		LangRu:      "ru",
 		LangUnknown: "unknown",
 	}
-	embeddedCache = make(map[Lang]Indexer)
-	loader := func(lc Lang) Indexer {
-		result, err := LoadEmbedded(lc)
+	embeddedCache = loadEmbeddedCache(loadEmbedded)
+}
+
+func loadEmbeddedCache(loader func(Lang) (Indexer, error)) map[Lang]Indexer {
+	cache := make(map[Lang]Indexer)
+	for _, lang := range []Lang{Langs.LangEn, Langs.LangRu} {
+		result, err := loader(lang)
 		if nil != err {
-			panic(err) // in case someone decided to delete static alphabet
+			panic(err) // An embedded alphabet was removed or renamed.
 		}
-		return result
+		cache[lang] = result
 	}
-	embeddedCache[Langs.LangEn] = loader(Langs.LangEn)
-	embeddedCache[Langs.LangRu] = loader(Langs.LangRu)
+	return cache
 }
 
 const (
-	// max alpbabet length is 63 symbols using 6 less significant bits
-	MaxIndex     byte   = 0b00111111
+	// MaxIndex is the package's 6-bit upper bound for alphabet sizes and indexes.
+	MaxIndex byte = 0b00111111
+
 	localeSuffix string = ".UTF-8"
 )
 
@@ -109,7 +123,6 @@ func (i indexer) Index(symbol string) (byte, error) {
 	return i.tokenIndex(t)
 }
 
-// TODO: test func
 func (i indexer) Encode(word string) ([]byte, error) {
 	tokens := []rune(word)
 	result := make([]byte, len(tokens))
@@ -162,15 +175,16 @@ func (i *indexer) load(tokens []rune) error {
 	i.encoder = make(map[rune]byte)
 	i.decoder = make(map[byte]rune)
 	for index, t := range tokens {
-		if index > int(MaxIndex) {
-			return errors.New(errfmt(fmt.Sprintf("source is too large: token '%s' index %d > %d", string(t), index, MaxIndex)))
-		}
 		i.encoder[t] = byte(index)
 		i.decoder[byte(index)] = t
 	}
 	return nil
 }
 
+// New returns an Indexer for alphabet.
+//
+// The alphabet source is split by lines. Empty lines are ignored, tokens are
+// trimmed, and tokens are lowercased before they are indexed.
 func New(l Lang, alphabet string) (Indexer, error) {
 	result, err := new(l, extractTokens(alphabet))
 	if nil != err {
@@ -179,10 +193,15 @@ func New(l Lang, alphabet string) (Indexer, error) {
 	return result, nil
 }
 
+// LoadEmbedded returns an Indexer loaded from the embedded static alphabet for l.
 func LoadEmbedded(l Lang) (Indexer, error) {
 	if v, ok := embeddedCache[l]; ok {
 		return v, nil
 	}
+	return loadEmbedded(l)
+}
+
+func loadEmbedded(l Lang) (Indexer, error) {
 	locale := string(l)
 	if !strings.HasSuffix(locale, localeSuffix) {
 		locale += localeSuffix
@@ -194,10 +213,12 @@ func LoadEmbedded(l Lang) (Indexer, error) {
 	return New(l, string(bytes))
 }
 
+// Embedded returns the cached embedded Indexer for lc.
 func Embedded(lc Lang) Indexer {
 	return embeddedCache[lc]
 }
 
+// Latin returns the cached embedded English Indexer.
 func Latin() (result Indexer) {
 	return Embedded(Langs.LangEn)
 }
@@ -234,7 +255,6 @@ func extractTokens(letters string) (result []string) {
 	result = []string{}
 	raw := strings.Split(strings.ReplaceAll(strings.ToLower(letters), "\r\n", "\n"), "\n")
 	for i := range raw {
-		// trimmed, ok := validate(raw[i])
 		if trimmed, ok := validate(raw[i]); ok {
 			result = append(result, trimmed)
 		}
@@ -248,11 +268,14 @@ func validate(input string) (result string, ok bool) {
 	return
 }
 
+// InputError describes an input value that cannot be indexed or decoded.
 type InputError struct {
 	message string
+	// Subject is the input fragment that caused the error.
 	Subject string
 }
 
+// Error returns the formatted error message.
 func (err InputError) Error() string {
 	return err.message
 }
