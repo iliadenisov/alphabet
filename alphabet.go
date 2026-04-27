@@ -34,63 +34,6 @@ func (l Lang) Code() string {
 	return string(l)
 }
 
-// NewLang returns a known Lang for code.
-func NewLang(code string) (Lang, error) {
-	switch code {
-	case Langs.LangEn.Code():
-		return Langs.LangEn, nil
-	case Langs.LangRu.Code():
-		return Langs.LangRu, nil
-	default:
-		return "", errors.New(errfmt(fmt.Sprintf("unexpected Lang code: %q", code)))
-	}
-}
-
-type languages struct {
-	// LangEn identifies the embedded English alphabet.
-	LangEn Lang
-	// LangRu identifies the embedded Russian alphabet.
-	LangRu Lang
-	// LangUnknown identifies an unsupported language code.
-	LangUnknown Lang
-}
-
-// ByCode returns a known language for code or LangUnknown.
-func (l languages) ByCode(code string) Lang {
-	switch {
-	case code == Langs.LangEn.Code():
-		return Langs.LangEn
-	case code == Langs.LangRu.Code():
-		return Langs.LangRu
-	}
-	return Langs.LangUnknown
-}
-
-// Langs contains the languages supported by the embedded alphabets.
-var Langs *languages
-var embeddedCache map[Lang]Indexer
-
-func init() {
-	Langs = &languages{
-		LangEn:      "en",
-		LangRu:      "ru",
-		LangUnknown: "unknown",
-	}
-	embeddedCache = loadEmbeddedCache(loadEmbedded)
-}
-
-func loadEmbeddedCache(loader func(Lang) (Indexer, error)) map[Lang]Indexer {
-	cache := make(map[Lang]Indexer)
-	for _, lang := range []Lang{Langs.LangEn, Langs.LangRu} {
-		result, err := loader(lang)
-		if nil != err {
-			panic(err) // An embedded alphabet was removed or renamed.
-		}
-		cache[lang] = result
-	}
-	return cache
-}
-
 const (
 	// MaxIndex is the package's 6-bit upper bound for alphabet sizes and indexes.
 	MaxIndex byte = 0b00111111
@@ -112,11 +55,19 @@ func (i indexer) Lang() Lang {
 }
 
 func (i indexer) Index(symbol string) (byte, error) {
-	s, ok := validate(symbol)
+	s, ok := trim(symbol)
 	if !ok {
 		return MaxIndex + 1, newInputError(errfmt(fmt.Sprintf("invalid character='%s' of length=%d", symbol, len(symbol))), symbol)
 	}
 	t, err := tokenize(s)
+	if nil != err {
+		return 0, err
+	}
+	if index, err := i.tokenIndex(t); nil == err {
+		return index, nil
+	}
+	s = strings.ToLower(s)
+	t, err = tokenize(s)
 	if nil != err {
 		return 0, err
 	}
@@ -210,7 +161,7 @@ func loadEmbedded(l Lang) (Indexer, error) {
 	if nil != err {
 		return nil, errors.New(errfmt("unsupported locale: " + locale))
 	}
-	return New(l, string(bytes))
+	return new(l, extractEmbeddedTokens(string(bytes)))
 }
 
 // Embedded returns the cached embedded Indexer for lc.
@@ -262,8 +213,25 @@ func extractTokens(letters string) (result []string) {
 	return
 }
 
+func extractEmbeddedTokens(letters string) (result []string) {
+	result = []string{}
+	raw := strings.Split(strings.ReplaceAll(letters, "\r\n", "\n"), "\n")
+	for i := range raw {
+		if trimmed, ok := trim(raw[i]); ok {
+			result = append(result, trimmed)
+		}
+	}
+	return
+}
+
 func validate(input string) (result string, ok bool) {
-	result = strings.ToLower(strings.TrimSpace(input))
+	result, ok = trim(input)
+	result = strings.ToLower(result)
+	return
+}
+
+func trim(input string) (result string, ok bool) {
+	result = strings.TrimSpace(input)
 	ok = len(result) > 0
 	return
 }
