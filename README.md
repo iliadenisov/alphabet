@@ -57,7 +57,12 @@ ukrainian := alphabet.Embedded(alphabet.Langs.LangUk)
 index, err := ukrainian.Index("я")
 ```
 
-Every embedded language has a `Langs.Lang*` field and a description:
+Embedded alphabets are parsed on first use and cached, so repeated calls for the
+same language return the same indexer. `Embedded` returns `nil` for a language
+without an embedded alphabet; use `LoadEmbedded` to get an explicit error
+instead.
+
+Every embedded language has a `Langs.Lang*` field and a `LangDescription`:
 
 ```go
 desc := alphabet.Langs.LangUk.Description()
