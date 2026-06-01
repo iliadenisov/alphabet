@@ -2,8 +2,10 @@ package alphabet_test
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/iliadenisov/alphabet"
@@ -153,13 +155,13 @@ func TestIndexerErrors(t *testing.T) {
 	if _, err := dict.Decode([]byte{0, alphabet.MaxIndex + 1}); nil == err {
 		t.Fatal("Decode with invalid index succeeded, want error")
 	} else {
-		assertInputError(t, err, string(alphabet.MaxIndex+1))
+		assertInputError(t, err, fmt.Sprintf("%d", alphabet.MaxIndex+1))
 	}
 
 	if _, err := dict.Character(alphabet.MaxIndex + 1); nil == err {
 		t.Fatal("Character with invalid index succeeded, want error")
 	} else {
-		assertInputError(t, err, string(alphabet.MaxIndex+1))
+		assertInputError(t, err, fmt.Sprintf("%d", alphabet.MaxIndex+1))
 	}
 }
 
@@ -276,6 +278,31 @@ func TestEmbeddedAlphabets(t *testing.T) {
 	if got := alphabet.Embedded(alphabet.Lang("missing")); nil != got {
 		t.Fatal("Embedded(missing) returned an indexer, want nil")
 	}
+}
+
+func TestEmbeddedConcurrentAccess(t *testing.T) {
+	langs := alphabet.SupportedLangs()
+
+	const goroutines = 32
+	var wg sync.WaitGroup
+	wg.Add(goroutines)
+	for g := 0; g < goroutines; g++ {
+		go func() {
+			defer wg.Done()
+			for _, lang := range langs {
+				loaded, err := alphabet.LoadEmbedded(lang)
+				if err != nil {
+					t.Errorf("LoadEmbedded(%q) returned error: %v", lang, err)
+					return
+				}
+				if cached := alphabet.Embedded(lang); cached != loaded {
+					t.Errorf("Embedded(%q) returned a different instance than LoadEmbedded", lang)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func assertIndex(t *testing.T, dict alphabet.Indexer, token string, expIdx byte) {

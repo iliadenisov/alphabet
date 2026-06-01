@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -60,15 +61,15 @@ func (i indexer) Index(symbol string) (byte, error) {
 		return MaxIndex + 1, newInputError(errfmt(fmt.Sprintf("invalid character='%s' of length=%d", symbol, len(symbol))), symbol)
 	}
 	t, err := tokenize(s)
-	if nil != err {
+	if err != nil {
 		return 0, err
 	}
-	if index, err := i.tokenIndex(t); nil == err {
+	if index, err := i.tokenIndex(t); err == nil {
 		return index, nil
 	}
 	s = strings.ToLower(s)
 	t, err = tokenize(s)
-	if nil != err {
+	if err != nil {
 		return 0, err
 	}
 	return i.tokenIndex(t)
@@ -79,7 +80,7 @@ func (i indexer) Encode(word string) ([]byte, error) {
 	result := make([]byte, len(tokens))
 	for idx, t := range tokens {
 		ch, err := i.tokenIndex(t)
-		if nil != err {
+		if err != nil {
 			return nil, newInputError(errfmt(fmt.Sprintf("cannot index '%s': %v", word, err)), string(t))
 		}
 		result[idx] = ch
@@ -93,7 +94,7 @@ func (i indexer) Decode(word []byte) (string, error) {
 		if v, ok := i.decoder[idx]; ok {
 			result[n] = v
 		} else {
-			return "", newInputError(errfmt(fmt.Sprintf("non-existing index: %d", idx)), string(idx))
+			return "", newInputError(errfmt(fmt.Sprintf("non-existing index: %d", idx)), fmt.Sprintf("%d", idx))
 		}
 	}
 	return string(result), nil
@@ -103,7 +104,7 @@ func (i indexer) Character(idx byte) (string, error) {
 	if v, ok := i.decoder[idx]; ok {
 		return string(v), nil
 	} else {
-		return "", newInputError(errfmt(fmt.Sprintf("non-existing index: %d", idx)), string(idx))
+		return "", newInputError(errfmt(fmt.Sprintf("non-existing index: %d", idx)), fmt.Sprintf("%d", idx))
 	}
 }
 
@@ -137,19 +138,57 @@ func (i *indexer) load(tokens []rune) error {
 // The alphabet source is split by lines. Empty lines are ignored, tokens are
 // trimmed, and tokens are lowercased before they are indexed.
 func New(l Lang, alphabet string) (Indexer, error) {
-	result, err := new(l, extractTokens(alphabet))
-	if nil != err {
+	result, err := newIndexer(l, extractTokens(alphabet))
+	if err != nil {
 		return nil, err
 	}
 	return result, nil
 }
 
-// LoadEmbedded returns an Indexer loaded from the embedded static alphabet for l.
+var (
+	cacheMu       sync.RWMutex
+	embeddedCache = make(map[Lang]Indexer)
+)
+
+// LoadEmbedded returns an Indexer for the embedded static alphabet of l.
+//
+// The first call for a given language parses the embedded alphabet and caches
+// the resulting Indexer; subsequent calls return the cached instance.
 func LoadEmbedded(l Lang) (Indexer, error) {
-	if v, ok := embeddedCache[l]; ok {
-		return v, nil
+	return loadOrCache(l)
+}
+
+// Embedded returns the cached embedded Indexer for lc, loading it on first use.
+//
+// It returns nil for a language that has no embedded alphabet; use LoadEmbedded
+// to obtain the underlying error in that case.
+func Embedded(lc Lang) Indexer {
+	result, _ := loadOrCache(lc)
+	return result
+}
+
+// loadOrCache returns the cached Indexer for l, loading and caching it on first
+// use. It is safe for concurrent use.
+func loadOrCache(l Lang) (Indexer, error) {
+	cacheMu.RLock()
+	cached, ok := embeddedCache[l]
+	cacheMu.RUnlock()
+	if ok {
+		return cached, nil
 	}
-	return loadEmbedded(l)
+
+	loaded, err := loadEmbedded(l)
+	if err != nil {
+		return nil, err
+	}
+
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	if cached, ok := embeddedCache[l]; ok { // another goroutine won the race
+		return cached, nil
+	}
+	embeddedCache[l] = loaded
+	return loaded, nil
 }
 
 func loadEmbedded(l Lang) (Indexer, error) {
@@ -158,15 +197,10 @@ func loadEmbedded(l Lang) (Indexer, error) {
 		locale += localeSuffix
 	}
 	bytes, err := static.ReadFile("static/" + locale)
-	if nil != err {
+	if err != nil {
 		return nil, errors.New(errfmt("unsupported locale: " + locale))
 	}
-	return new(l, extractEmbeddedTokens(string(bytes)))
-}
-
-// Embedded returns the cached embedded Indexer for lc.
-func Embedded(lc Lang) Indexer {
-	return embeddedCache[lc]
+	return newIndexer(l, extractEmbeddedTokens(string(bytes)))
 }
 
 // Latin returns the cached embedded English Indexer.
@@ -174,11 +208,11 @@ func Latin() (result Indexer) {
 	return Embedded(Langs.LangEn)
 }
 
-func new(l Lang, rawTokens []string) (*indexer, error) {
+func newIndexer(l Lang, rawTokens []string) (*indexer, error) {
 	tokens := []rune{}
 	cache := make(map[rune]bool)
 	for _, symbol := range rawTokens {
-		if nextToken, err := tokenize(symbol); nil != err {
+		if nextToken, err := tokenize(symbol); err != nil {
 			return nil, err
 		} else if _, exists := cache[nextToken]; exists {
 			return nil, errors.New(errfmt(fmt.Sprintf("duplicate symbol: '%s'", symbol)))
@@ -188,7 +222,7 @@ func new(l Lang, rawTokens []string) (*indexer, error) {
 		}
 	}
 	result := indexer{lang: l}
-	if err := result.load(tokens); nil != err {
+	if err := result.load(tokens); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -202,32 +236,27 @@ func tokenize(symbol string) (rune, error) {
 	return runes[0], nil
 }
 
-func extractTokens(letters string) (result []string) {
-	result = []string{}
-	raw := strings.Split(strings.ReplaceAll(strings.ToLower(letters), "\r\n", "\n"), "\n")
-	for i := range raw {
-		if trimmed, ok := validate(raw[i]); ok {
+// extractTokens splits a user-provided alphabet into trimmed, non-empty,
+// lowercased tokens, one per line.
+func extractTokens(letters string) []string {
+	return splitTokens(strings.ToLower(letters))
+}
+
+// extractEmbeddedTokens splits an embedded alphabet into trimmed, non-empty
+// tokens, one per line, preserving case.
+func extractEmbeddedTokens(letters string) []string {
+	return splitTokens(letters)
+}
+
+// splitTokens splits letters by line, trims each line, and drops empty ones.
+func splitTokens(letters string) []string {
+	result := []string{}
+	for _, line := range strings.Split(strings.ReplaceAll(letters, "\r\n", "\n"), "\n") {
+		if trimmed, ok := trim(line); ok {
 			result = append(result, trimmed)
 		}
 	}
-	return
-}
-
-func extractEmbeddedTokens(letters string) (result []string) {
-	result = []string{}
-	raw := strings.Split(strings.ReplaceAll(letters, "\r\n", "\n"), "\n")
-	for i := range raw {
-		if trimmed, ok := trim(raw[i]); ok {
-			result = append(result, trimmed)
-		}
-	}
-	return
-}
-
-func validate(input string) (result string, ok bool) {
-	result, ok = trim(input)
-	result = strings.ToLower(result)
-	return
+	return result
 }
 
 func trim(input string) (result string, ok bool) {
